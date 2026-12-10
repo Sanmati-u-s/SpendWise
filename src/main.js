@@ -1,5 +1,5 @@
 import './style.css';
-import { initAuth, registerUser, loginUser, logoutUser, updateUsername } from './auth';
+import { initAuth, registerUser, loginUser, loginWithGoogle, logoutUser, updateUsername } from './auth';
 import { addExpense, subscribeToExpenses, deleteExpense, updateExpense, setMonthlyBudget, subscribeToBudget } from './db';
 import { renderLogin, renderSignup, renderDashboard } from './ui';
 import Chart from 'chart.js/auto';
@@ -73,26 +73,54 @@ const showCoolLoader = (type = 'login') => {
 // Initialization
 const init = async () => {
   const urlParams = new URLSearchParams(window.location.search);
-  const mode = urlParams.get('mode');
-
-  if (mode === 'login') {
-    await logoutUser();
+  if (urlParams.has('mode')) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
-  initAuth((user) => {
-    currentUser = user;
-    if (user) {
-      showDashboard(user);
-    } else {
-      showLogin();
+  initAuth(
+    (user) => {
+      currentUser = user;
+      if (user) {
+        showDashboard(user);
+      } else {
+        showLogin();
+      }
+      hideLoader(); // Hide loader after initial render
+    },
+    (error) => {
+      hideLoader();
+      alert(error.message);
     }
-    hideLoader(); // Hide loader after initial render
-  });
+  );
 };
 
 init();
 
+function setupAuthSharedHandlers() {
+  const googleBtn = document.getElementById('google-sso-btn');
+  if (googleBtn) {
+    googleBtn.addEventListener('click', async () => {
+      showLoader('Signing in with Google...');
+      try {
+        await loginWithGoogle();
+      } catch (error) {
+        hideLoader();
+        if (
+          error.code !== 'auth/popup-closed-by-user' &&
+          error.code !== 'auth/cancelled-popup-request'
+        ) {
+          alert(error.message);
+        }
+      }
+    });
+  }
+
+  const themeInput = document.getElementById('theme-toggle-input');
+  if (themeInput) {
+    themeInput.checked = document.documentElement.getAttribute('data-theme') === 'dark';
+    themeInput.addEventListener('change', (e) => setTheme(e.target.checked ? 'dark' : 'light'));
+  }
+}
 
 // Navigation Functions
 function showLogin() {
@@ -118,12 +146,7 @@ function showLogin() {
     showSignup();
   });
 
-  // Theme Toggle Logic
-  const themeInput = document.getElementById('theme-toggle-input');
-  if (themeInput) {
-    themeInput.checked = document.documentElement.getAttribute('data-theme') === 'dark';
-    themeInput.addEventListener('change', (e) => setTheme(e.target.checked ? 'dark' : 'light'));
-  }
+  setupAuthSharedHandlers();
 }
 
 function showSignup() {
@@ -150,12 +173,7 @@ function showSignup() {
     showLogin();
   });
 
-  // Theme Toggle Logic
-  const themeInput = document.getElementById('theme-toggle-input');
-  if (themeInput) {
-    themeInput.checked = document.documentElement.getAttribute('data-theme') === 'dark';
-    themeInput.addEventListener('change', (e) => setTheme(e.target.checked ? 'dark' : 'light'));
-  }
+  setupAuthSharedHandlers();
 }
 
 function showDashboard(user) {
@@ -315,10 +333,16 @@ function showDashboard(user) {
       titleEl.textContent = 'Add New Income';
       submitBtn.textContent = 'Add Income';
       form.type.value = 'income';
+      if (form.description) {
+        form.description.placeholder = 'e.g., Salary, Freelance income';
+      }
     } else {
       titleEl.textContent = 'Add New Expense';
       submitBtn.textContent = 'Add Expense';
       form.type.value = 'expense';
+      if (form.description) {
+        form.description.placeholder = 'e.g., Grocery Shopping';
+      }
     }
   };
 
@@ -338,6 +362,9 @@ function showDashboard(user) {
     modal.classList.remove('active');
     form.reset();
     currentEditingId = null;
+    if (form.description) {
+      form.description.placeholder = 'e.g., Grocery Shopping';
+    }
     document.querySelector('#add-expense-modal h3').textContent = 'Add New Expense';
     document.querySelector('#add-expense-form button[type="submit"]').textContent = 'Add Expense';
   });
@@ -806,7 +833,7 @@ function showDashboard(user) {
     // 1. Filter by Date (Base Filter)
     if (filterValue !== 'all') {
       dateFilteredExpenses = allExpenses.filter(exp => {
-        return exp.date.startsWith(filterValue);
+        return exp.date && exp.date.startsWith(filterValue);
       });
     }
 
@@ -997,7 +1024,12 @@ function showDashboard(user) {
           form.category.value = expense.category;
           form.date.value = expense.date;
           form.type.value = expense.type || 'expense';
-          document.querySelector('#add-expense-modal h3').textContent = 'Edit Transaction';
+          
+          if (form.description) {
+            form.description.placeholder = (expense.type === 'income') ? 'e.g., Salary, Freelance income' : 'e.g., Grocery Shopping';
+          }
+          
+          document.querySelector('#add-expense-modal h3').textContent = (expense.type === 'income') ? 'Edit Income' : 'Edit Expense';
           document.querySelector('#add-expense-form button[type="submit"]').textContent = 'Update Transaction';
           modal.classList.add('active');
         });
@@ -1200,6 +1232,11 @@ function showDashboard(user) {
     const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     dates.add(currentMonthKey);
 
+    // Ensure the currently viewed budget month is also in the dropdown
+    if (currentBudgetMonth) {
+      dates.add(currentBudgetMonth);
+    }
+
     allExpenses.forEach(exp => {
       const d = new Date(exp.date);
       if (!isNaN(d.getTime())) {
@@ -1279,16 +1316,15 @@ function showDashboard(user) {
     const date = new Date(y, m - 1 + delta);
     currentBudgetMonth = getYearMonth(date);
     updateBudgetMonthLabel();
+    
+    // Refresh filter dropdown to include the new month option
+    updateFilterOptions();
+    
+    // Select the new month in the dropdown filter
+    filterSelect.value = currentBudgetMonth;
+
     updateBudgetUI();
-
-    // Sync filter dropdown if possible
-    if (Array.from(filterSelect.options).some(opt => opt.value === currentBudgetMonth)) {
-      filterSelect.value = currentBudgetMonth;
-    } else {
-      filterSelect.value = 'all'; // Fallback if no transactions for that month
-    }
-
-    renderExpenses(); // Also re-render list to reflect month change if filter is active
+    renderExpenses();
   };
 
   if (budgetPrevBtn) {
@@ -1321,7 +1357,12 @@ function showDashboard(user) {
     } else {
       // Default to latest month in data or current month
       if (allExpenses.length > 0) {
-        const latestDate = new Date(Math.max(...allExpenses.map(e => new Date(e.date))));
+        let maxTime = 0;
+        allExpenses.forEach(e => {
+          const t = new Date(e.date).getTime();
+          if (!isNaN(t) && t > maxTime) maxTime = t;
+        });
+        const latestDate = new Date(maxTime || Date.now());
         targetMonthKey = `${latestDate.getFullYear()}-${String(latestDate.getMonth() + 1).padStart(2, '0')}`;
       } else {
         const now = new Date();
@@ -1472,7 +1513,7 @@ function showDashboard(user) {
       .filter(t => t.type !== 'income') // Only expenses
       .filter(t => {
         // Robust string check: YYYY-MM-DD starts with YYYY-MM
-        return t.date.startsWith(currentBudgetMonth);
+        return t.date && t.date.startsWith(currentBudgetMonth);
       })
       .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
@@ -1575,7 +1616,7 @@ function showDashboard(user) {
         }
 
         allExpenses
-          .filter(t => t.type !== 'income' && t.date.startsWith(currentBudgetMonth))
+          .filter(t => t.type !== 'income' && t.date && t.date.startsWith(currentBudgetMonth))
           .forEach(t => {
             const d = new Date(t.date);
             const day = d.getDay();
@@ -1598,7 +1639,7 @@ function showDashboard(user) {
       }
 
       // 3. Smart Suggestion
-      const currentMonthExpensesData = allExpenses.filter(t => t.type !== 'income' && t.date.startsWith(currentBudgetMonth));
+      const currentMonthExpensesData = allExpenses.filter(t => t.type !== 'income' && t.date && t.date.startsWith(currentBudgetMonth));
       if (currentMonthExpensesData.length > 0) {
         const catTotals = {};
         currentMonthExpensesData.forEach(t => {
